@@ -174,13 +174,15 @@ function seededRand(seed) {
 
 /**
  * Genera 96 valors de consum (un cada 15 min) per al dia indicat.
+ * extraSeed permet regenerar una nova simulació sense canviar de data.
  * Franges:
  *   00:00 – 06:00  → 20–100 kW  (nit)
  *   06:01 – 22:00  → 40–200 kW  (dia)
  *   22:01 – 23:59  → 20–100 kW  (nit)
  */
-function generateConsumption(dateStr) {
-  const seed = [...dateStr].reduce((acc, c) => (acc * 31 + c.charCodeAt(0)) | 0, 17)
+function generateConsumption(dateStr, extraSeed = 0) {
+  const dateSeed = [...dateStr].reduce((acc, c) => (acc * 31 + c.charCodeAt(0)) | 0, 17)
+  const seed = (dateSeed ^ (extraSeed * 2654435761)) | 0
   const rng  = seededRand(seed)
   return Array.from({ length: 96 }, (_, slot) => {
     const h   = Math.floor(slot / 4)
@@ -235,11 +237,11 @@ const BATT_TARGET_PCT = 50     // %   — SoC objectiu a les 23:59
  *
  * Ajust iteratiu (≤ 30 iter, tolerància ±5 kWh) per arribar a SoC final ≈ 50 %.
  */
-function simulateBattery(chartData, pvpcHours) {
+function simulateBattery(chartData, pvpcHours, initPctParam = BATT_INIT_PCT, targetPctParam = BATT_TARGET_PCT) {
   if (!chartData.length || !pvpcHours.length) return []
 
-  const initSoC   = BATT_CAP_KWH * BATT_INIT_PCT   / 100   // 500 kWh
-  const targetSoC = BATT_CAP_KWH * BATT_TARGET_PCT / 100   // 500 kWh
+  const initSoC   = BATT_CAP_KWH * initPctParam   / 100
+  const targetSoC = BATT_CAP_KWH * targetPctParam / 100
 
   // Classificació de preus per tercils
   const sortedP  = pvpcHours.map(h => h.price).sort((a, b) => a - b)
@@ -427,6 +429,11 @@ export default function App() {
   const { pvpcRaw, solarRaw, loading, pvpcError, solarError, lastUpdated, refresh } = useEnergyData()
   const [now, setNow] = useState(new Date())
 
+  // ── Paràmetres bateria / simulació ──
+  const [initPct,   setInitPct]   = useState(BATT_INIT_PCT)
+  const [targetPct, setTargetPct] = useState(BATT_TARGET_PCT)
+  const [simSeed,   setSimSeed]   = useState(0)
+
   // Tick every minute so "current hour" indicator stays accurate
   useEffect(() => {
     const t = setInterval(() => setNow(new Date()), 60_000)
@@ -439,12 +446,15 @@ export default function App() {
   const pvpc  = useMemo(() => processPvpc(pvpcRaw, currentHour), [pvpcRaw, currentHour])
   // solar horari (per al resum de targetes)
   const solar = useMemo(() => processSolar(solarRaw, currentHour), [solarRaw, currentHour])
-  // consum simulat: estable per a la data d'avui (llavor fixa)
-  const consumption = useMemo(() => generateConsumption(todayStr), [todayStr])
+  // consum simulat: llavor = data + simSeed (canvi de seed → nova simulació)
+  const consumption = useMemo(() => generateConsumption(todayStr, simSeed), [todayStr, simSeed])
   // dades combinades a 15 min per al gràfic solar
   const chartData = useMemo(() => buildChartData(solar, consumption), [solar, consumption])
   // simulació de la bateria (1 MWh / 400 kW)
-  const batteryData = useMemo(() => simulateBattery(chartData, pvpc), [chartData, pvpc])
+  const batteryData = useMemo(
+    () => simulateBattery(chartData, pvpc, initPct, targetPct),
+    [chartData, pvpc, initPct, targetPct],
+  )
 
   // ── Cost total diari de la xarxa (amb bateria) ──
   // batteryData ja té gridKW corregit (consum + càrrega bat − solar − descàrrega bat)
@@ -552,6 +562,43 @@ export default function App() {
                 sub={totalGridCost !== null ? 'consum simulat × preu PVPC' : undefined}
                 accent="text-yellow-300"
               />
+            </div>
+
+            {/* ── Controls bateria / simulació ── */}
+            <div className="bg-gray-800 rounded-xl px-4 py-3 border border-gray-700 flex flex-wrap items-center gap-4">
+              {/* SoC inicial */}
+              <label className="flex items-center gap-2 text-xs text-gray-300">
+                <span className="text-gray-400 whitespace-nowrap">🔋 SoC inici:</span>
+                <input
+                  type="range" min={0} max={100} step={5} value={initPct}
+                  onChange={e => setInitPct(+e.target.value)}
+                  className="w-24 accent-cyan-400"
+                />
+                <span className="font-mono text-cyan-300 w-8 text-right">{initPct}%</span>
+              </label>
+
+              {/* SoC objectiu */}
+              <label className="flex items-center gap-2 text-xs text-gray-300">
+                <span className="text-gray-400 whitespace-nowrap">🎯 SoC fi:</span>
+                <input
+                  type="range" min={0} max={100} step={5} value={targetPct}
+                  onChange={e => setTargetPct(+e.target.value)}
+                  className="w-24 accent-cyan-400"
+                />
+                <span className="font-mono text-cyan-300 w-8 text-right">{targetPct}%</span>
+              </label>
+
+              {/* Separador */}
+              <div className="flex-1" />
+
+              {/* Botó nova simulació */}
+              <button
+                onClick={() => setSimSeed(s => s + 1)}
+                className="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium
+                           px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap"
+              >
+                🎲 Nova simulació de consum
+              </button>
             </div>
 
             {/* ── Gràfiques en paral·lel ── */}
@@ -720,7 +767,7 @@ export default function App() {
                   <div>
                     <h2 className="text-sm font-semibold">Estat de càrrega — bateria</h2>
                     <p className="text-gray-400 text-xs">
-                      {BATT_CAP_KWH} kWh total · inici {BATT_INIT_PCT}% · objectiu {BATT_TARGET_PCT}% a 23:59
+                      {BATT_CAP_KWH} kWh total · inici {initPct}% · objectiu {targetPct}% a 23:59
                     </p>
                   </div>
                   <Legend color="#22d3ee" label="SoC (%)" />
@@ -753,11 +800,11 @@ export default function App() {
                       />
                       <Tooltip content={<BatteryTooltip />} cursor={{ stroke: 'rgba(255,255,255,0.08)', strokeWidth: 1 }} />
                       <ReferenceLine
-                        y={50}
+                        y={targetPct}
                         stroke="#94a3b8"
                         strokeDasharray="4 2"
                         strokeWidth={1}
-                        label={{ value: '50%', position: 'insideRight', fill: '#94a3b8', fontSize: 9 }}
+                        label={{ value: `${targetPct}%`, position: 'insideRight', fill: '#94a3b8', fontSize: 9 }}
                       />
                       <ReferenceLine
                         x={currentLabel15}
