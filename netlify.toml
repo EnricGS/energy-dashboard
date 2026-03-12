@@ -1,0 +1,31 @@
+[build]
+  command   = "npm run build"
+  publish   = "dist"
+
+# ── Proxies d'API (eviten CORS en producció, igual que el proxy de Vite en dev) ──
+#
+# /api/pvpc/* → apidatos.ree.es/*   (REE — preus PVPC, sense token)
+# /api/solar/* → api.open-meteo.com/* (Open-Meteo — radiació solar, sense token)
+#
+# status = 200 + force = true → Netlify fa el proxy server-side (no redirecció al client)
+
+[[redirects]]
+  from   = "/api/pvpc/*"
+  to     = "https://apidatos.ree.es/:splat"
+  status = 200
+  force  = true
+
+  [redirects.headers]
+    X-Forwarded-Host = "apidatos.ree.es"
+
+[[redirects]]
+  from   = "/api/solar/*"
+  to     = "https://api.open-meteo.com/:splat"
+  status = 200
+  force  = true
+
+# ── SPA fallback: totes les rutes desconegudes → index.html ──
+[[redirects]]
+  from   = "/*"
+  to     = "/index.html"
+  status = 200
